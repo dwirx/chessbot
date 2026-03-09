@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Copy, Pencil, Plus, Sparkles, Trash2, X, XCircle } from "lucide-react";
 import { ChessBot } from "./ChessBot";
 import { useTabsStore } from "../stores/useTabsStore";
@@ -23,6 +30,13 @@ export function TabSystem() {
   } | null>(null);
 
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gameStatePersistTimeoutRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const pendingGameStateRef = useRef<{
+    tabId: string;
+    gameState: Parameters<typeof updateTabGameState>[1];
+  } | null>(null);
   const hydratedRef = useRef(false);
   const TABS_STORAGE_KEY = "chessbot-tabs";
 
@@ -94,6 +108,83 @@ export function TabSystem() {
     }
   }, [contextMenu]);
 
+  const flushPendingGameState = useCallback(() => {
+    if (gameStatePersistTimeoutRef.current) {
+      clearTimeout(gameStatePersistTimeoutRef.current);
+      gameStatePersistTimeoutRef.current = null;
+    }
+
+    const pendingState = pendingGameStateRef.current;
+    pendingGameStateRef.current = null;
+
+    if (pendingState) {
+      updateTabGameState(pendingState.tabId, pendingState.gameState);
+    }
+  }, [updateTabGameState]);
+
+  const scheduleGameStatePersist = useCallback(
+    (tabId: string, gameState: Parameters<typeof updateTabGameState>[1]) => {
+      pendingGameStateRef.current = { tabId, gameState };
+
+      if (gameStatePersistTimeoutRef.current) {
+        clearTimeout(gameStatePersistTimeoutRef.current);
+      }
+
+      gameStatePersistTimeoutRef.current = setTimeout(() => {
+        flushPendingGameState();
+      }, 160);
+    },
+    [flushPendingGameState],
+  );
+
+  useEffect(
+    () => () => {
+      flushPendingGameState();
+    },
+    [flushPendingGameState],
+  );
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      flushPendingGameState();
+    };
+
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, [flushPendingGameState]);
+
+  const handleCreateNewTab = useCallback(() => {
+    flushPendingGameState();
+    startTransition(() => {
+      createNewTab();
+    });
+  }, [createNewTab, flushPendingGameState]);
+
+  const handleDuplicateTab = useCallback(
+    (tabId: string) => {
+      if (tabId === activeTabId) {
+        flushPendingGameState();
+      }
+      startTransition(() => {
+        duplicateTab(tabId);
+      });
+    },
+    [activeTabId, duplicateTab, flushPendingGameState],
+  );
+
+  const handleTabSelect = useCallback(
+    (tabId: string) => {
+      if (tabId === activeTabId) return;
+      flushPendingGameState();
+      startTransition(() => {
+        setActiveTabId(tabId);
+      });
+    },
+    [activeTabId, flushPendingGameState, setActiveTabId],
+  );
+
   const closeTab = useCallback(
     (tabId: string, forceClose = false) => {
       if (!forceClose && tabs.length > 1) {
@@ -102,12 +193,13 @@ export function TabSystem() {
         );
         if (!confirmed) return;
       }
+      flushPendingGameState();
       closeTabStore(tabId);
       if (tabs.length <= 1) {
         createNewTab();
       }
     },
-    [tabs.length, closeTabStore, createNewTab],
+    [tabs.length, closeTabStore, createNewTab, flushPendingGameState],
   );
 
   const closeAllTabs = useCallback(() => {
@@ -115,10 +207,11 @@ export function TabSystem() {
       "Are you sure you want to close all tabs? This will create a new game.",
     );
     if (confirmed) {
+      flushPendingGameState();
       closeAllTabsStore();
       createNewTab();
     }
-  }, [closeAllTabsStore, createNewTab]);
+  }, [closeAllTabsStore, createNewTab, flushPendingGameState]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -130,17 +223,17 @@ export function TabSystem() {
         closeAllTabs();
       } else if (e.ctrlKey && e.key === "t") {
         e.preventDefault();
-        createNewTab();
+        handleCreateNewTab();
       } else if (e.ctrlKey && e.key === "Tab") {
         e.preventDefault();
         if (tabs.length === 0) return;
         const currentIndex = tabs.findIndex((tab) => tab.id === activeTabId);
         const nextIndex = (currentIndex + 1) % tabs.length;
-        setActiveTabId(tabs[nextIndex].id);
+        handleTabSelect(tabs[nextIndex].id);
       } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
         e.preventDefault();
         if (activeTabId) {
-          duplicateTab(activeTabId);
+          handleDuplicateTab(activeTabId);
         }
       }
     };
@@ -150,9 +243,9 @@ export function TabSystem() {
   }, [
     activeTabId,
     tabs,
-    createNewTab,
-    setActiveTabId,
-    duplicateTab,
+    handleCreateNewTab,
+    handleDuplicateTab,
+    handleTabSelect,
     closeTab,
     closeAllTabs,
   ]);
@@ -165,10 +258,10 @@ export function TabSystem() {
   const handleActiveGameStateChange = useCallback(
     (gameState: Parameters<typeof updateTabGameState>[1]) => {
       if (activeTabId) {
-        updateTabGameState(activeTabId, gameState);
+        scheduleGameStatePersist(activeTabId, gameState);
       }
     },
-    [activeTabId, updateTabGameState],
+    [activeTabId, scheduleGameStatePersist],
   );
 
   const handleActiveTabRename = useCallback(
@@ -196,9 +289,7 @@ export function TabSystem() {
                   : "bg-slate-700/70 text-slate-300 border border-slate-600/70 hover:bg-slate-600/80"
               }`}
               onClick={() => {
-                if (tab.id !== activeTabId) {
-                  setActiveTabId(tab.id);
-                }
+                handleTabSelect(tab.id);
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -243,7 +334,7 @@ export function TabSystem() {
           ))}
 
           <button
-            onClick={createNewTab}
+            onClick={handleCreateNewTab}
             className="flex items-center justify-center w-9 h-9 md:w-10 md:h-10 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-xl transition-colors ml-1 md:ml-2 touch-manipulation shadow-md"
             title="New tab"
           >
@@ -252,7 +343,7 @@ export function TabSystem() {
 
           {activeTab && (
             <button
-              onClick={() => duplicateTab(activeTab.id)}
+              onClick={() => handleDuplicateTab(activeTab.id)}
               className="flex items-center justify-center w-9 h-9 md:w-10 md:h-10 bg-blue-700 hover:bg-blue-600 text-white rounded-xl transition-colors ml-1 touch-manipulation shadow-md"
               title="Copy current tab"
             >
@@ -321,6 +412,7 @@ export function TabSystem() {
           {tabs.length > 1 && (
             <button
               onClick={() => {
+                flushPendingGameState();
                 closeOtherTabs(contextMenu.tabId);
                 setContextMenu(null);
               }}
@@ -333,7 +425,7 @@ export function TabSystem() {
 
           <button
             onClick={() => {
-              duplicateTab(contextMenu.tabId);
+              handleDuplicateTab(contextMenu.tabId);
               setContextMenu(null);
             }}
             className="w-full px-4 py-2 text-left text-sm text-gray-300 hover:bg-gray-700 flex items-center gap-2"

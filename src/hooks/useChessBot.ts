@@ -21,10 +21,7 @@ import {
   estimateWdl,
   getEvaluationBarPercent,
 } from "../utils/evaluation";
-import {
-  canMoveToSquare,
-  getPromotionForMove,
-} from "../utils/chessMoveValidation";
+import { getLegalMoveToSquare } from "../utils/chessMoveValidation";
 import { buildLocalAnalysis } from "../utils/localAnalysis";
 import {
   createNextRequestId,
@@ -1266,15 +1263,15 @@ export const useChessBot = (
 
   const makeMove = useCallback(
     (from: Square, to: Square) => {
-      if (!canMoveToSquare(chess, from, to)) {
+      const legalMove = getLegalMoveToSquare(chess, from, to);
+      if (!legalMove) {
         return false;
       }
       try {
-        const promotion = getPromotionForMove(chess, from, to);
         const move = chess.move({
           from: from,
           to: to,
-          promotion,
+          promotion: legalMove.promotion ? "q" : undefined,
         });
 
         if (move) {
@@ -1409,11 +1406,6 @@ export const useChessBot = (
       }
 
       // Try to make the move
-      if (!canMoveToSquare(chess, sourceSquare, targetSquare)) {
-        clearSelection();
-        return false;
-      }
-
       const moveSuccessful = makeMove(sourceSquare, targetSquare);
 
       // Clear selection after drag and drop

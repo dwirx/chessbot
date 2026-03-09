@@ -82,10 +82,16 @@ export const AnalysisTimelineChart = memo(function AnalysisTimelineChart({
   gameOver,
   pgnResult,
 }: AnalysisTimelineChartProps) {
-  const timelinePoints = timeline.slice(-80);
-  const timelineIndex = timelinePoints.map((_, index) => index);
-  const livePoints = liveSeries.slice(-40);
-  const liveIndex = livePoints.map((_, index) => index);
+  const timelinePoints = useMemo(() => timeline.slice(-80), [timeline]);
+  const timelineIndex = useMemo(
+    () => timelinePoints.map((_, index) => index),
+    [timelinePoints],
+  );
+  const livePoints = useMemo(() => liveSeries.slice(-40), [liveSeries]);
+  const liveIndex = useMemo(
+    () => livePoints.map((_, index) => index),
+    [livePoints],
+  );
   const [selectedIndex, setSelectedIndex] = useState<number>(-1);
 
   useEffect(() => {
@@ -171,31 +177,42 @@ export const AnalysisTimelineChart = memo(function AnalysisTimelineChart({
     return "Game in progress";
   }, [gameOver, gameStatus, pgnResult]);
 
-  const sfPath = buildPath(timelineIndex, (index) => {
-    const cp = timelinePoints[index]?.stockfishCp;
-    return cp === undefined ? undefined : toChartY(cp);
-  });
-  const apiPath = buildPath(timelineIndex, (index) => {
-    const cp = timelinePoints[index]?.chessApiCp;
-    return cp === undefined ? undefined : toChartY(cp);
-  });
-  const consensusPath = buildPath(timelineIndex, (index) =>
-    toChartY(timelinePoints[index]?.consensusCp ?? 0),
-  );
-
-  const liveSfPath = buildPath(liveIndex, (index) =>
-    livePoints[index]?.stockfish === undefined
-      ? undefined
-      : 100 - (livePoints[index]?.stockfish ?? 50),
-  );
-  const liveApiPath = buildPath(liveIndex, (index) =>
-    livePoints[index]?.chessApi === undefined
-      ? undefined
-      : 100 - (livePoints[index]?.chessApi ?? 50),
-  );
-  const liveConsensusPath = buildPath(
-    liveIndex,
-    (index) => 100 - (livePoints[index]?.consensus ?? 50),
+  const {
+    sfPath,
+    apiPath,
+    consensusPath,
+    liveSfPath,
+    liveApiPath,
+    liveConsensusPath,
+  } = useMemo(
+    () => ({
+      sfPath: buildPath(timelineIndex, (index) => {
+        const cp = timelinePoints[index]?.stockfishCp;
+        return cp === undefined ? undefined : toChartY(cp);
+      }),
+      apiPath: buildPath(timelineIndex, (index) => {
+        const cp = timelinePoints[index]?.chessApiCp;
+        return cp === undefined ? undefined : toChartY(cp);
+      }),
+      consensusPath: buildPath(timelineIndex, (index) =>
+        toChartY(timelinePoints[index]?.consensusCp ?? 0),
+      ),
+      liveSfPath: buildPath(liveIndex, (index) =>
+        livePoints[index]?.stockfish === undefined
+          ? undefined
+          : 100 - (livePoints[index]?.stockfish ?? 50),
+      ),
+      liveApiPath: buildPath(liveIndex, (index) =>
+        livePoints[index]?.chessApi === undefined
+          ? undefined
+          : 100 - (livePoints[index]?.chessApi ?? 50),
+      ),
+      liveConsensusPath: buildPath(
+        liveIndex,
+        (index) => 100 - (livePoints[index]?.consensus ?? 50),
+      ),
+    }),
+    [liveIndex, livePoints, timelineIndex, timelinePoints],
   );
 
   const selectedX =

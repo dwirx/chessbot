@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { Chess } from "chess.js";
-import { canMoveToSquare, getPromotionForMove } from "./chessMoveValidation";
+import {
+  canMoveToSquare,
+  getLegalMoveToSquare,
+  getPromotionForMove,
+} from "./chessMoveValidation";
 
 describe("chessMoveValidation", () => {
   test("returns false for illegal move", () => {
@@ -11,6 +15,12 @@ describe("chessMoveValidation", () => {
   test("returns true for legal move", () => {
     const chess = new Chess();
     expect(canMoveToSquare(chess, "e2", "e4")).toBe(true);
+  });
+
+  test("returns the matching legal move when available", () => {
+    const chess = new Chess();
+    expect(getLegalMoveToSquare(chess, "e2", "e4")?.to).toBe("e4");
+    expect(getLegalMoveToSquare(chess, "e2", "e5")).toBeNull();
   });
 
   test("adds queen promotion only when promotion move is legal", () => {

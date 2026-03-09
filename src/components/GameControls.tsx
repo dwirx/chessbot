@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Chess } from "chess.js";
 import { MiniBoard } from "./MiniBoard";
 import Skeleton, { SkeletonTheme } from "react-loading-skeleton";
@@ -162,6 +162,10 @@ export const GameControls = memo(function GameControls({
   const wdl = hasWdl
     ? estimateWdl(evaluation ?? undefined, mate, winChance)
     : null;
+  const highlightedWdlArrowScores = useMemo(
+    () => wdlArrowScores.slice(0, 3),
+    [wdlArrowScores],
+  );
 
   const buildPredictionSteps = (fen: string, moves: string[], maxSteps = 4) => {
     const board = new Chess(fen);
@@ -176,6 +180,14 @@ export const GameControls = memo(function GameControls({
     }
     return steps;
   };
+
+  const predictionCards = useMemo(() => {
+    if (!showPrediction || engineInsights.length === 0) return [];
+    return engineInsights.map((insight) => ({
+      insight,
+      steps: buildPredictionSteps(currentFen, insight.predictionLine, 3),
+    }));
+  }, [currentFen, engineInsights, showPrediction]);
 
   return (
     <SkeletonTheme baseColor="#2a2722" highlightColor="#3a352d">
@@ -338,13 +350,8 @@ export const GameControls = memo(function GameControls({
 
             {showPrediction && (
               <div className="space-y-3">
-                {engineInsights.length > 0 ? (
-                  engineInsights.map((insight) => {
-                    const steps = buildPredictionSteps(
-                      currentFen,
-                      insight.predictionLine,
-                      3,
-                    );
+                {predictionCards.length > 0 ? (
+                  predictionCards.map(({ insight, steps }) => {
                     return (
                       <div
                         key={insight.engine}
@@ -907,7 +914,9 @@ export const GameControls = memo(function GameControls({
                     <div className="mb-2 flex items-center gap-2">
                       <button
                         onClick={() =>
-                          onSelectWdlMove(wdlArrowScores[0]?.move ?? null)
+                          onSelectWdlMove(
+                            highlightedWdlArrowScores[0]?.move ?? null,
+                          )
                         }
                         className={`chess-button text-xs px-2 py-1 ${
                           !isShowingAllWdlArrows ? "" : "secondary"
@@ -925,7 +934,7 @@ export const GameControls = memo(function GameControls({
                       </button>
                     </div>
                     <div className="space-y-1">
-                      {wdlArrowScores.slice(0, 3).map((item, index) => (
+                      {highlightedWdlArrowScores.map((item, index) => (
                         <button
                           key={`${item.engine}-${item.move}-${index}`}
                           onClick={() => onSelectWdlMove(item.move)}

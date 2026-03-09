@@ -5,9 +5,20 @@ import {
   AnalysisArrow as AnalysisArrowType,
   WdlArrowScore,
 } from "../types/chess";
+import {
+  getResponsiveBoardSize,
+  shouldAllowPieceDrag,
+} from "./chessBoard.helpers";
 
 interface ChessBoardProps {
   chess: Chess;
+  boardFen: string;
+  currentTurn: "w" | "b";
+  moveNumber: number;
+  isGameOver: boolean;
+  isCheckmate: boolean;
+  isDraw: boolean;
+  isCheck: boolean;
   onSquareClick: (square: Square) => void;
   onPieceDrop: (sourceSquare: Square, targetSquare: Square) => boolean;
   selectedSquare: Square | null;
@@ -16,6 +27,7 @@ interface ChessBoardProps {
   analysisArrows: AnalysisArrowType[];
   arrowScores?: WdlArrowScore[];
   arePiecesDraggable: boolean;
+  allowAnyPieceDrag?: boolean;
   humanColor?: "white" | "black";
   aiColor?: "white" | "black";
   gameMode?: string;
@@ -23,6 +35,13 @@ interface ChessBoardProps {
 
 export const ChessBoard = memo(function ChessBoard({
   chess,
+  boardFen,
+  currentTurn,
+  moveNumber,
+  isGameOver,
+  isCheckmate,
+  isDraw,
+  isCheck,
   onSquareClick,
   onPieceDrop,
   selectedSquare,
@@ -31,6 +50,7 @@ export const ChessBoard = memo(function ChessBoard({
   analysisArrows,
   arrowScores = [],
   arePiecesDraggable,
+  allowAnyPieceDrag = false,
   humanColor = "white",
   aiColor: _aiColor = "black",
   gameMode = "human-vs-ai",
@@ -42,70 +62,61 @@ export const ChessBoard = memo(function ChessBoard({
 
   // Detect touch device
   useEffect(() => {
-    const checkTouchDevice = () => {
-      return "ontouchstart" in window || navigator.maxTouchPoints > 0;
+    const coarsePointerMedia = window.matchMedia("(pointer: coarse)");
+    const updateTouchDevice = () => {
+      setIsTouchDevice(
+        "ontouchstart" in window ||
+          navigator.maxTouchPoints > 0 ||
+          coarsePointerMedia.matches,
+      );
     };
-    setIsTouchDevice(checkTouchDevice());
+
+    updateTouchDevice();
+    coarsePointerMedia.addEventListener("change", updateTouchDevice);
+
+    return () => {
+      coarsePointerMedia.removeEventListener("change", updateTouchDevice);
+    };
   }, []);
 
   // Calculate responsive board size based on viewport and actual container width.
   // This prevents board clipping on narrow mobile screens.
   useEffect(() => {
-    const calculateBoardSize = () => {
-      const screenWidth = window.innerWidth;
-      const screenHeight = window.innerHeight;
-      const containerWidth =
-        boardContainerRef.current?.clientWidth || screenWidth;
-      const isLandscape = screenWidth > screenHeight;
-      const availableWidth = Math.max(220, containerWidth - 12);
-
-      let idealSize = 400;
-
-      // Mobile portrait (very small)
-      if (screenWidth < 480) {
-        if (isLandscape) {
-          // Mobile landscape - use more of the height
-          idealSize = Math.min(screenHeight * 0.82, screenWidth * 0.45, 360);
-        } else {
-          // Mobile portrait - use most of the width
-          idealSize = Math.min(screenWidth * 0.88, 340);
-        }
-      }
-      // Mobile landscape or small tablet
-      else if (screenWidth < 768) {
-        if (isLandscape) {
-          idealSize = Math.min(screenHeight * 0.78, screenWidth * 0.5, 430);
-        } else {
-          idealSize = Math.min(screenWidth * 0.82, 410);
-        }
-      }
-      // Tablet
-      else if (screenWidth < 1024) {
-        idealSize = Math.min(screenWidth * 0.5, screenHeight * 0.65, 520);
-      }
-      // Desktop
-      else {
-        idealSize = Math.min(screenWidth * 0.4, 600);
-      }
-
-      return Math.floor(Math.min(idealSize, availableWidth));
-    };
+    let frameId: number | null = null;
 
     const updateBoardSize = () => {
-      setBoardSize(calculateBoardSize());
+      frameId = null;
+      const nextBoardSize = getResponsiveBoardSize({
+        screenWidth: window.innerWidth,
+        screenHeight: window.innerHeight,
+        containerWidth:
+          boardContainerRef.current?.clientWidth || window.innerWidth,
+      });
+      setBoardSize((previous) =>
+        previous === nextBoardSize ? previous : nextBoardSize,
+      );
     };
-    updateBoardSize();
 
-    const handleResize = () => updateBoardSize();
+    const scheduleBoardSizeUpdate = () => {
+      if (frameId !== null) return;
+      frameId = window.requestAnimationFrame(updateBoardSize);
+    };
+
+    scheduleBoardSizeUpdate();
+
+    const handleResize = () => scheduleBoardSizeUpdate();
     let resizeObserver: ResizeObserver | null = null;
     if (boardContainerRef.current && "ResizeObserver" in window) {
-      resizeObserver = new ResizeObserver(updateBoardSize);
+      resizeObserver = new ResizeObserver(() => scheduleBoardSizeUpdate());
       resizeObserver.observe(boardContainerRef.current);
     }
 
     window.addEventListener("resize", handleResize);
     return () => {
       window.removeEventListener("resize", handleResize);
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId);
+      }
       if (resizeObserver) {
         resizeObserver.disconnect();
       }
@@ -140,6 +151,11 @@ export const ChessBoard = memo(function ChessBoard({
   // Custom square styles for selected square and available moves
   const customSquareStyles = useMemo(() => {
     const styles: Record<string, React.CSSProperties> = {};
+    const boardPositionFen = boardFen.split(" ", 1)[0];
+
+    if (!boardPositionFen) {
+      return styles;
+    }
 
     // Highlight selected square
     if (selectedSquare) {
@@ -170,7 +186,7 @@ export const ChessBoard = memo(function ChessBoard({
     });
 
     return styles;
-  }, [availableMoves, chess, selectedSquare]);
+  }, [availableMoves, boardFen, chess, selectedSquare]);
 
   // Enhanced square click handler for mobile with improved feedback
   const handleSquareClick = useCallback(
@@ -204,7 +220,6 @@ export const ChessBoard = memo(function ChessBoard({
       targetSquare: string | null;
     }) => {
       if (!targetSquare) return false;
-      if (sourceSquare === targetSquare) return false;
 
       // Mobile haptic feedback without delaying move execution.
       if (isTouchDevice) {
@@ -233,20 +248,14 @@ export const ChessBoard = memo(function ChessBoard({
   // Check if a piece can be dragged
   const isDraggablePiece = useCallback(
     ({ piece }: { piece: { pieceType: string } }) => {
-      if (!arePiecesDraggable) return false;
-
-      // On touch devices, be more permissive to allow easier interaction
-      if (isTouchDevice) {
-        return true; // Allow dragging any piece, validation will happen in drop handler
-      }
-
-      // Desktop behavior: only allow dragging pieces of the current player
-      const pieceColor = piece.pieceType[0]; // 'w' or 'b'
-      const currentTurn = chess.turn();
-
-      return pieceColor === currentTurn;
+      return shouldAllowPieceDrag({
+        arePiecesDraggable,
+        allowAnyPieceDrag,
+        pieceType: piece.pieceType,
+        currentTurn,
+      });
     },
-    [arePiecesDraggable, isTouchDevice, chess],
+    [allowAnyPieceDrag, arePiecesDraggable, currentTurn],
   );
 
   // Calculate notation font size based on board size
@@ -259,7 +268,6 @@ export const ChessBoard = memo(function ChessBoard({
       borderRadius: boardSize < 400 ? "6px" : "8px",
       boxShadow: "0 8px 32px rgba(0, 0, 0, 0.3)",
       border: "2px solid #8b7355",
-      transition: "all 0.3s ease",
       ...(isTouchDevice && {
         touchAction: "none" as const, // Prevent scrolling while interacting with board
         userSelect: "none" as const, // Prevent text selection on mobile
@@ -274,7 +282,7 @@ export const ChessBoard = memo(function ChessBoard({
   const chessboardOptions = useMemo(
     () => ({
       id: "chess-board",
-      position: chess.fen(),
+      position: boardFen,
       onSquareClick: ({ square }: { square: string }) =>
         handleSquareClick(square as Square),
       onPieceClick: ({
@@ -296,10 +304,13 @@ export const ChessBoard = memo(function ChessBoard({
         ...mobileBoardStyle,
         width: boardSize,
       },
-      animationDurationInMs: isTouchDevice ? 150 : 200,
+      animationDurationInMs: isTouchDevice ? 120 : 160,
+      showAnimations: !isTouchDevice || boardSize >= 300,
       allowDragging: arePiecesDraggable,
+      dragActivationDistance: isTouchDevice ? 6 : 2,
       showNotation: boardSize > 320,
       allowDragOffBoard: false,
+      allowAutoScroll: false,
       allowDrawingArrows: false,
       darkSquareStyle: {
         backgroundColor: "#b58863",
@@ -331,7 +342,7 @@ export const ChessBoard = memo(function ChessBoard({
     [
       arePiecesDraggable,
       boardSize,
-      chess,
+      boardFen,
       customArrows,
       customSquareStyles,
       handlePieceDrop,
@@ -444,10 +455,10 @@ export const ChessBoard = memo(function ChessBoard({
         {/* Bottom player (from board perspective) */}
         <div className="flex items-center space-x-2">
           <div
-            className={`w-2 h-2 md:w-3 md:h-3 rounded-full ${chess.turn() === (isFlipped ? "b" : "w") ? "animate-pulse" : ""}`}
+            className={`w-2 h-2 md:w-3 md:h-3 rounded-full ${currentTurn === (isFlipped ? "b" : "w") ? "animate-pulse" : ""}`}
             style={{
               backgroundColor:
-                chess.turn() === (isFlipped ? "b" : "w")
+                currentTurn === (isFlipped ? "b" : "w")
                   ? "var(--chess-com-green)"
                   : "#404040",
             }}
@@ -462,7 +473,7 @@ export const ChessBoard = memo(function ChessBoard({
               )}
             </span>
             {isFlipped ? "Black" : "White"}
-            {chess.turn() === (isFlipped ? "b" : "w") && (
+            {currentTurn === (isFlipped ? "b" : "w") && (
               <span className="ml-1 text-green-400">•</span>
             )}
           </span>
@@ -470,7 +481,7 @@ export const ChessBoard = memo(function ChessBoard({
 
         <div className="text-center flex-1">
           <div className="text-xs md:text-sm text-gray-400">
-            Turn: {chess.moveNumber()}
+            Turn: {moveNumber}
           </div>
           {gameMode === "human-vs-ai" && (
             <div className="text-xs text-gray-500">👤 = Human, 🤖 = AI</div>
@@ -483,7 +494,7 @@ export const ChessBoard = memo(function ChessBoard({
             className="text-xs md:text-sm font-medium"
             style={{ color: "var(--text-light)" }}
           >
-            {chess.turn() === (isFlipped ? "w" : "b") && (
+            {currentTurn === (isFlipped ? "w" : "b") && (
               <span className="mr-1 text-green-400">•</span>
             )}
             {isFlipped ? "White" : "Black"}
@@ -494,10 +505,10 @@ export const ChessBoard = memo(function ChessBoard({
             </span>
           </span>
           <div
-            className={`w-2 h-2 md:w-3 md:h-3 rounded-full ${chess.turn() === (isFlipped ? "w" : "b") ? "animate-pulse" : ""}`}
+            className={`w-2 h-2 md:w-3 md:h-3 rounded-full ${currentTurn === (isFlipped ? "w" : "b") ? "animate-pulse" : ""}`}
             style={{
               backgroundColor:
-                chess.turn() === (isFlipped ? "w" : "b")
+                currentTurn === (isFlipped ? "w" : "b")
                   ? "var(--chess-com-green)"
                   : "#404040",
             }}
@@ -507,17 +518,17 @@ export const ChessBoard = memo(function ChessBoard({
 
       {/* Game Status */}
       <div className="text-center mt-2 md:mt-3 w-full">
-        {chess.isGameOver() && (
+        {isGameOver && (
           <div className="inline-flex items-center gap-2 px-3 py-2 bg-red-900/20 border border-red-500/30 rounded-lg">
-            {chess.isCheckmate() && (
+            {isCheckmate && (
               <>
                 <span className="text-lg">🏁</span>
                 <span className="text-red-400 font-semibold text-sm md:text-base">
-                  Checkmate! {chess.turn() === "w" ? "Black" : "White"} wins
+                  Checkmate! {currentTurn === "w" ? "Black" : "White"} wins
                 </span>
               </>
             )}
-            {chess.isDraw() && (
+            {isDraw && (
               <>
                 <span className="text-lg">🤝</span>
                 <span className="text-yellow-400 font-semibold text-sm md:text-base">
@@ -536,18 +547,18 @@ export const ChessBoard = memo(function ChessBoard({
           </div>
         )}
 
-        {!chess.isGameOver() && chess.inCheck() && (
+        {!isGameOver && isCheck && (
           <div className="inline-flex items-center gap-2 px-3 py-2 bg-red-900/20 border border-red-500/30 rounded-lg">
             <span className="text-lg animate-pulse">⚠️</span>
             <span className="text-red-400 font-semibold text-sm md:text-base">
-              {chess.turn() === "w" ? "White" : "Black"} is in Check!
+              {currentTurn === "w" ? "White" : "Black"} is in Check!
             </span>
           </div>
         )}
 
-        {!chess.isGameOver() && !chess.inCheck() && (
+        {!isGameOver && !isCheck && (
           <div className="text-gray-400 text-xs md:text-sm">
-            {chess.turn() === "w" ? "White" : "Black"} to move
+            {currentTurn === "w" ? "White" : "Black"} to move
           </div>
         )}
       </div>
