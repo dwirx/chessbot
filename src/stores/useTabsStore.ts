@@ -9,12 +9,17 @@ export interface ChessTab {
   timestamp: number;
 }
 
+export interface PersistedTabsSnapshot {
+  tabs: ChessTab[];
+  activeTabId?: string;
+}
+
 interface TabsStore {
   tabs: ChessTab[];
   activeTabId: string;
   setActiveTabId: (tabId: string) => void;
   createNewTab: () => string;
-  hydrateTabs: (tabs: ChessTab[]) => void;
+  hydrateTabs: (persistedTabs: ChessTab[] | PersistedTabsSnapshot) => void;
   closeTab: (tabId: string) => void;
   closeOtherTabs: (keepTabId: string) => void;
   closeAllTabs: () => void;
@@ -95,6 +100,22 @@ const isSameGameState = (
   return JSON.stringify(prev.settings) === JSON.stringify(next.settings);
 };
 
+const isPersistedTabsSnapshot = (
+  value: ChessTab[] | PersistedTabsSnapshot,
+): value is PersistedTabsSnapshot =>
+  !Array.isArray(value) &&
+  typeof value === "object" &&
+  value !== null &&
+  Array.isArray(value.tabs);
+
+const resolveActiveTabId = (tabs: ChessTab[], activeTabId?: string): string => {
+  if (activeTabId && tabs.some((tab) => tab.id === activeTabId)) {
+    return activeTabId;
+  }
+
+  return tabs[0]?.id || "";
+};
+
 export const useTabsStore = create<TabsStore>((set, get) => ({
   tabs: [],
   activeTabId: "",
@@ -118,11 +139,19 @@ export const useTabsStore = create<TabsStore>((set, get) => ({
     return newId;
   },
 
-  hydrateTabs: (tabs) => {
-    const safeTabs = Array.isArray(tabs) ? tabs : [];
+  hydrateTabs: (persistedTabs) => {
+    const safeTabs = isPersistedTabsSnapshot(persistedTabs)
+      ? persistedTabs.tabs
+      : Array.isArray(persistedTabs)
+        ? persistedTabs
+        : [];
+    const nextActiveTabId = isPersistedTabsSnapshot(persistedTabs)
+      ? resolveActiveTabId(safeTabs, persistedTabs.activeTabId)
+      : safeTabs[0]?.id || "";
+
     set({
       tabs: safeTabs,
-      activeTabId: safeTabs[0]?.id || "",
+      activeTabId: nextActiveTabId,
     });
   },
 

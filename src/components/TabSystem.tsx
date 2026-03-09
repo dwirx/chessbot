@@ -32,6 +32,9 @@ export function TabSystem() {
       const savedTabs = localStorage.getItem(TABS_STORAGE_KEY);
       if (savedTabs) {
         hydrateTabs(JSON.parse(savedTabs));
+        if (useTabsStore.getState().tabs.length === 0) {
+          createNewTab();
+        }
       } else {
         createNewTab();
       }
@@ -44,16 +47,25 @@ export function TabSystem() {
   }, [hydrateTabs, createNewTab]);
 
   useEffect(() => {
-    if (!hydratedRef.current || tabs.length === 0) {
+    if (!hydratedRef.current) {
       return;
     }
 
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
     }
+
+    if (tabs.length === 0) {
+      localStorage.removeItem(TABS_STORAGE_KEY);
+      return;
+    }
+
     saveTimeoutRef.current = setTimeout(() => {
       try {
-        localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs));
+        localStorage.setItem(
+          TABS_STORAGE_KEY,
+          JSON.stringify({ tabs, activeTabId }),
+        );
       } catch (error) {
         console.error("Error saving tabs:", error);
       }
@@ -64,7 +76,7 @@ export function TabSystem() {
         clearTimeout(saveTimeoutRef.current);
       }
     };
-  }, [tabs]);
+  }, [tabs, activeTabId]);
 
   useEffect(() => {
     const handleClickOutside = () => setContextMenu(null);
