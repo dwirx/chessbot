@@ -19,17 +19,29 @@ interface EngineAnalysisResponse {
 
 export class ChessApiEngine {
   private readonly baseUrl = "https://chess-api.com/v1";
+  private readonly requestTimeoutMs: number;
+
+  constructor(requestTimeoutMs = 8000) {
+    this.requestTimeoutMs = requestTimeoutMs;
+  }
 
   async getAnalysis(
     fen: string,
     depth: number,
   ): Promise<EngineAnalysisResponse> {
+    const controller = new AbortController();
+    const timeout = globalThis.setTimeout(
+      () => controller.abort(),
+      this.requestTimeoutMs,
+    );
+
     try {
       const response = await fetch(this.baseUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
+        signal: controller.signal,
         body: JSON.stringify({
           fen,
           depth: Math.max(1, Math.min(depth, 18)),
@@ -62,6 +74,8 @@ export class ChessApiEngine {
     } catch (error) {
       console.error("Error fetching chess-api analysis:", error);
       throw error;
+    } finally {
+      globalThis.clearTimeout(timeout);
     }
   }
 

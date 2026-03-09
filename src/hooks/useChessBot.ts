@@ -20,6 +20,13 @@ import {
   getPromotionForMove,
 } from "../utils/chessMoveValidation";
 import { buildLocalAnalysis } from "../utils/localAnalysis";
+import {
+  createNextRequestId,
+  createResetAnalysisTrackingState,
+  isFenBoundRequestFresh,
+  isLatestRequest,
+} from "./useChessBot.helpers";
+import type { PendingAnalyzeOptions } from "./useChessBot.helpers";
 import type { PGNGameInfo } from "../services/pgnParser";
 import type {
   AIEngine,
@@ -126,13 +133,11 @@ export const useChessBot = (
   const analysisInFlightRef = useRef(false);
   const lastAnalyzedFenRef = useRef<string | null>(null);
   const lastTrendFenRef = useRef<string | null>(null);
+  const engineUiRequestIdRef = useRef(0);
+  const botMoveRequestIdRef = useRef(0);
+  const botMoveInFlightRef = useRef(false);
   const pgnAnalyzeRunIdRef = useRef(0);
-  const pendingForcedAnalyzeRef = useRef<{
-    force?: boolean;
-    fen?: string;
-    silent?: boolean;
-    forceArrows?: boolean;
-  } | null>(null);
+  const pendingForcedAnalyzeRef = useRef<PendingAnalyzeOptions | null>(null);
   const shouldRenderArrows =
     settings.showAnalysisArrows &&
     (settings.analysisMode ||
@@ -179,6 +184,31 @@ export const useChessBot = (
     setSelectedSquare(null);
     setAvailableMoves([]);
   }, []);
+
+  const resetAnalysisTracking = useCallback(() => {
+    const resetState = createResetAnalysisTrackingState();
+    lastAnalyzedFenRef.current = resetState.lastAnalyzedFen;
+    pendingForcedAnalyzeRef.current = resetState.pendingForcedAnalyze;
+    engineUiRequestIdRef.current = 0;
+    botMoveRequestIdRef.current = 0;
+    botMoveInFlightRef.current = false;
+    analysisInFlightRef.current = false;
+  }, []);
+
+  const clearDerivedAnalysisState = useCallback(() => {
+    setAnalysis(null);
+    setEvaluationTrend([]);
+    lastTrendFenRef.current = null;
+    setEngineInsights([]);
+    setAnalysisArrows([]);
+    setWdlArrowScores([]);
+    setAnalysisTimeline([]);
+    setLiveAnalysisSeries([]);
+    setLoadedPgnResult(null);
+    setHintMove(null);
+    setEngineNotice(null);
+    resetAnalysisTracking();
+  }, [resetAnalysisTracking]);
 
   const cancelPgnAnalysis = useCallback(() => {
     pgnAnalyzeRunIdRef.current = Date.now();
@@ -901,24 +931,25 @@ export const useChessBot = (
       const isSilent = options?.silent === true;
 
       if (analysisInFlightRef.current) {
-        if (shouldForce) {
-          pendingForcedAnalyzeRef.current = {
-            force: true,
-            forceArrows: options?.forceArrows ?? false,
-            fen: targetFen,
-            silent: isSilent,
-          };
-          window.setTimeout(() => {
-            if (pendingForcedAnalyzeRef.current) {
-              const queued = pendingForcedAnalyzeRef.current;
-              pendingForcedAnalyzeRef.current = null;
-              void handleAnalyzePosition(queued);
-            }
-          }, 120);
-        }
+        pendingForcedAnalyzeRef.current = {
+          force: shouldForce,
+          forceArrows: options?.forceArrows ?? false,
+          fen: targetFen,
+          silent: isSilent,
+        };
         return;
       }
       if (!shouldForce && lastAnalyzedFenRef.current === targetFen) return;
+
+      const requestId = createNextRequestId(engineUiRequestIdRef.current);
+      engineUiRequestIdRef.current = requestId;
+      const isFreshAnalysisResult = () =>
+        isFenBoundRequestFresh({
+          requestId,
+          latestRequestId: engineUiRequestIdRef.current,
+          requestedFen: targetFen,
+          currentFen: chess.fen(),
+        });
 
       analysisInFlightRef.current = true;
       if (!isSilent) {
@@ -951,6 +982,9 @@ export const useChessBot = (
         const preferredResult =
           results.find((r) => r.requestedEngine === settings.aiEngine) ||
           results[0];
+        if (!isFreshAnalysisResult()) {
+          return;
+        }
         recordAnalysisSample(targetFen, results, preferredResult.analysis);
         const safeMove = pickSafeMove(results, chess.turn());
         const allowArrows = shouldRenderArrows || options?.forceArrows === true;
@@ -979,6 +1013,9 @@ export const useChessBot = (
               preferredAnalysis: preferredResult.analysis,
               scoreEngine: preferredResult.requestedEngine,
             });
+            if (!isFreshAnalysisResult()) {
+              return;
+            }
             if (wdlArrows.arrows.length > 0) {
               setAnalysisArrows(wdlArrows.arrows);
               setWdlArrowScores(wdlArrows.scores);
@@ -1013,6 +1050,9 @@ export const useChessBot = (
                   }),
                 ),
               );
+              if (!isFreshAnalysisResult()) {
+                return;
+              }
               const merged = mergeWdlPolicyResults(multiWdl);
               if (merged.arrows.length > 0) {
                 setAnalysisArrows(merged.arrows);
@@ -1029,6 +1069,9 @@ export const useChessBot = (
                 preferredAnalysis: preferredResult.analysis,
                 scoreEngine: preferredResult.requestedEngine,
               });
+              if (!isFreshAnalysisResult()) {
+                return;
+              }
               if (wdlArrows.arrows.length > 0) {
                 setAnalysisArrows(wdlArrows.arrows);
                 setWdlArrowScores(wdlArrows.scores);
@@ -1148,10 +1191,20 @@ export const useChessBot = (
         console.error("Error analyzing position:", error);
         setEngineNotice("Semua engine gagal merespons. Coba lagi sebentar.");
       } finally {
-        if (!isSilent) {
+        if (
+          !isSilent &&
+          isLatestRequest(requestId, engineUiRequestIdRef.current)
+        ) {
           setIsThinking(false);
         }
         analysisInFlightRef.current = false;
+        if (pendingForcedAnalyzeRef.current) {
+          const queued = pendingForcedAnalyzeRef.current;
+          pendingForcedAnalyzeRef.current = null;
+          window.setTimeout(() => {
+            void handleAnalyzePosition(queued);
+          }, 0);
+        }
       }
     },
     [
@@ -1350,8 +1403,12 @@ export const useChessBot = (
   );
 
   const handleBotMove = useCallback(async () => {
-    if (chess.isGameOver()) return;
+    if (chess.isGameOver() || botMoveInFlightRef.current) return;
 
+    const requestedFen = chess.fen();
+    const requestId = createNextRequestId(botMoveRequestIdRef.current);
+    botMoveRequestIdRef.current = requestId;
+    botMoveInFlightRef.current = true;
     setIsThinking(true);
     try {
       const aiMoveDepth = Math.min(
@@ -1360,7 +1417,17 @@ export const useChessBot = (
       );
       const preferredEngine = getEngineForCurrentTurn();
       const { analysis, engineUsed, fallbackUsed, localFallbackUsed } =
-        await getSafeAnalysis(chess.fen(), aiMoveDepth, preferredEngine);
+        await getSafeAnalysis(requestedFen, aiMoveDepth, preferredEngine);
+      if (
+        !isFenBoundRequestFresh({
+          requestId,
+          latestRequestId: botMoveRequestIdRef.current,
+          requestedFen,
+          currentFen: chess.fen(),
+        })
+      ) {
+        return;
+      }
       setEngineNotice(
         [
           aiMoveDepth < settings.aiDepth
@@ -1393,9 +1460,11 @@ export const useChessBot = (
       console.error("Error getting bot move:", error);
       setEngineNotice("Langkah AI gagal karena engine tidak merespons.");
     } finally {
+      botMoveInFlightRef.current = false;
       setIsThinking(false);
     }
   }, [
+    botMoveInFlightRef,
     chess,
     moveHistory,
     settings,
@@ -1406,6 +1475,17 @@ export const useChessBot = (
   ]);
 
   const handleGetHint = useCallback(async () => {
+    const requestedFen = chess.fen();
+    const requestId = createNextRequestId(engineUiRequestIdRef.current);
+    engineUiRequestIdRef.current = requestId;
+    const isFreshHintResult = () =>
+      isFenBoundRequestFresh({
+        requestId,
+        latestRequestId: engineUiRequestIdRef.current,
+        requestedFen,
+        currentFen: chess.fen(),
+      });
+
     setIsThinking(true);
     try {
       const analysisDepth = Math.min(
@@ -1419,7 +1499,7 @@ export const useChessBot = (
       const results: AnalysisFetchResult[] = await Promise.all(
         engines.map(async (engine) => {
           const result = await getSafeAnalysis(
-            chess.fen(),
+            requestedFen,
             analysisDepth,
             engine,
           );
@@ -1430,7 +1510,10 @@ export const useChessBot = (
       const preferredResult =
         results.find((r) => r.requestedEngine === settings.aiEngine) ||
         results[0];
-      recordAnalysisSample(chess.fen(), results, preferredResult.analysis);
+      if (!isFreshHintResult()) {
+        return;
+      }
+      recordAnalysisSample(requestedFen, results, preferredResult.analysis);
       const safeMove = pickSafeMove(results, chess.turn());
       const allowArrows = shouldRenderArrows || settings.showAnalysisArrows;
       const useWdlPolicyArrows = allowArrows && settings.wdlPolicyArrows;
@@ -1445,12 +1528,15 @@ export const useChessBot = (
         setHintMove(cleanMove);
         if (useWdlPolicyArrows) {
           const wdlArrows = await buildWdlPolicyArrows({
-            fen: chess.fen(),
+            fen: requestedFen,
             analysisDepth,
             preferredEngine: preferredResult.engineUsed,
             preferredAnalysis: preferredResult.analysis,
             scoreEngine: preferredResult.requestedEngine,
           });
+          if (!isFreshHintResult()) {
+            return;
+          }
           if (wdlArrows.arrows.length > 0) {
             setAnalysisArrows(wdlArrows.arrows);
             setWdlArrowScores(wdlArrows.scores);
@@ -1481,7 +1567,7 @@ export const useChessBot = (
             const multiWdl = await Promise.all(
               results.map((result) =>
                 buildWdlPolicyArrows({
-                  fen: chess.fen(),
+                  fen: requestedFen,
                   analysisDepth,
                   preferredEngine: result.engineUsed,
                   preferredAnalysis: result.analysis,
@@ -1489,6 +1575,9 @@ export const useChessBot = (
                 }),
               ),
             );
+            if (!isFreshHintResult()) {
+              return;
+            }
             const merged = mergeWdlPolicyResults(multiWdl);
             if (merged.arrows.length > 0) {
               setAnalysisArrows(merged.arrows);
@@ -1499,12 +1588,15 @@ export const useChessBot = (
             }
           } else {
             const wdlArrows = await buildWdlPolicyArrows({
-              fen: chess.fen(),
+              fen: requestedFen,
               analysisDepth,
               preferredEngine: preferredResult.engineUsed,
               preferredAnalysis: preferredResult.analysis,
               scoreEngine: preferredResult.requestedEngine,
             });
+            if (!isFreshHintResult()) {
+              return;
+            }
             if (wdlArrows.arrows.length > 0) {
               setAnalysisArrows(wdlArrows.arrows);
               setWdlArrowScores(wdlArrows.scores);
@@ -1616,7 +1708,9 @@ export const useChessBot = (
       console.error("Error getting hint:", error);
       setEngineNotice("Gagal mendapatkan hint dari engine.");
     } finally {
-      setIsThinking(false);
+      if (isLatestRequest(requestId, engineUiRequestIdRef.current)) {
+        setIsThinking(false);
+      }
     }
   }, [
     chess,
@@ -1636,34 +1730,22 @@ export const useChessBot = (
     cancelPgnAnalysis();
     chess.reset();
     setMoveHistory([]);
-    setAnalysis(null);
-    setEvaluationTrend([]);
-    lastTrendFenRef.current = null;
-    setEngineInsights([]);
-    setAnalysisArrows([]);
-    setWdlArrowScores([]);
-    setAnalysisTimeline([]);
-    setLiveAnalysisSeries([]);
-    setLoadedPgnResult(null);
-    setHintMove(null);
+    clearDerivedAnalysisState();
     clearSelection();
     updateGameState();
-  }, [cancelPgnAnalysis, chess, clearSelection, updateGameState]);
+  }, [
+    cancelPgnAnalysis,
+    chess,
+    clearDerivedAnalysisState,
+    clearSelection,
+    updateGameState,
+  ]);
 
   const handleStartAsWhite = useCallback(() => {
     cancelPgnAnalysis();
     chess.reset();
     setMoveHistory([]);
-    setAnalysis(null);
-    setEvaluationTrend([]);
-    lastTrendFenRef.current = null;
-    setEngineInsights([]);
-    setAnalysisArrows([]);
-    setWdlArrowScores([]);
-    setAnalysisTimeline([]);
-    setLiveAnalysisSeries([]);
-    setLoadedPgnResult(null);
-    setHintMove(null);
+    clearDerivedAnalysisState();
     clearSelection();
     setSettings((prev) => ({
       ...prev,
@@ -1672,22 +1754,19 @@ export const useChessBot = (
       boardOrientation: "white", // Set board orientation to match human color
     }));
     updateGameState();
-  }, [cancelPgnAnalysis, chess, clearSelection, updateGameState]);
+  }, [
+    cancelPgnAnalysis,
+    chess,
+    clearDerivedAnalysisState,
+    clearSelection,
+    updateGameState,
+  ]);
 
   const handleStartAsBlack = useCallback(() => {
     cancelPgnAnalysis();
     chess.reset();
     setMoveHistory([]);
-    setAnalysis(null);
-    setEvaluationTrend([]);
-    lastTrendFenRef.current = null;
-    setEngineInsights([]);
-    setAnalysisArrows([]);
-    setWdlArrowScores([]);
-    setAnalysisTimeline([]);
-    setLiveAnalysisSeries([]);
-    setLoadedPgnResult(null);
-    setHintMove(null);
+    clearDerivedAnalysisState();
     clearSelection();
     setSettings((prev) => ({
       ...prev,
@@ -1696,18 +1775,12 @@ export const useChessBot = (
       boardOrientation: "black", // Set board orientation to match human color
     }));
     updateGameState();
-
-    // If playing as black in human vs AI, let AI (white) make first move
-    if (settings.mode === "human-vs-ai") {
-      setTimeout(() => handleBotMove(), 500);
-    }
   }, [
     cancelPgnAnalysis,
     chess,
+    clearDerivedAnalysisState,
     clearSelection,
     updateGameState,
-    settings.mode,
-    handleBotMove,
   ]);
 
   const handleUndo = useCallback(() => {
@@ -1715,20 +1788,17 @@ export const useChessBot = (
     const move = chess.undo();
     if (move) {
       setMoveHistory((prev) => prev.slice(0, -1));
-      setAnalysis(null);
-      setEvaluationTrend([]);
-      lastTrendFenRef.current = null;
-      setEngineInsights([]);
-      setAnalysisArrows([]);
-      setWdlArrowScores([]);
-      setAnalysisTimeline([]);
-      setLiveAnalysisSeries([]);
-      setLoadedPgnResult(null);
-      setHintMove(null);
+      clearDerivedAnalysisState();
       clearSelection();
       updateGameState();
     }
-  }, [cancelPgnAnalysis, chess, clearSelection, updateGameState]);
+  }, [
+    cancelPgnAnalysis,
+    chess,
+    clearDerivedAnalysisState,
+    clearSelection,
+    updateGameState,
+  ]);
 
   const handleLoadFen = useCallback(
     (fen: string) => {
@@ -1736,23 +1806,20 @@ export const useChessBot = (
         cancelPgnAnalysis();
         chess.load(fen);
         setMoveHistory([]);
-        setAnalysis(null);
-        setEvaluationTrend([]);
-        lastTrendFenRef.current = null;
-        setEngineInsights([]);
-        setAnalysisArrows([]);
-        setWdlArrowScores([]);
-        setAnalysisTimeline([]);
-        setLiveAnalysisSeries([]);
-        setLoadedPgnResult(null);
-        setHintMove(null);
+        clearDerivedAnalysisState();
         clearSelection();
         updateGameState();
       } catch (error) {
         console.error("Invalid FEN:", error);
       }
     },
-    [cancelPgnAnalysis, chess, clearSelection, updateGameState],
+    [
+      cancelPgnAnalysis,
+      chess,
+      clearDerivedAnalysisState,
+      clearSelection,
+      updateGameState,
+    ],
   );
 
   const handleFlipBoard = useCallback(() => {
@@ -1844,16 +1911,8 @@ export const useChessBot = (
         });
 
         setMoveHistory(moveHistory);
-        setAnalysis(null);
-        setEvaluationTrend([]);
-        lastTrendFenRef.current = null;
-        setEngineInsights([]);
-        setAnalysisArrows([]);
-        setWdlArrowScores([]);
-        setAnalysisTimeline([]);
-        setLiveAnalysisSeries([]);
+        clearDerivedAnalysisState();
         setLoadedPgnResult(gameInfo.result || null);
-        setHintMove(null);
         clearSelection();
         updateGameState();
         setEngineNotice("Menganalisis PGN yang dimuat...");
@@ -1872,6 +1931,7 @@ export const useChessBot = (
       analyzeLoadedPgnTimeline,
       cancelPgnAnalysis,
       chess,
+      clearDerivedAnalysisState,
       clearSelection,
       updateGameState,
     ],

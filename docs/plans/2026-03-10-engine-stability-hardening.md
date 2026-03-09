@@ -13,12 +13,14 @@
 ### Task 1: Add regression tests for stale engine response guards
 
 **Files:**
+
 - Create: `src/hooks/useChessBot.helpers.test.js`
 - Create: `src/hooks/useChessBot.helpers.ts`
 
 **Step 1: Write the failing test**
 
 Add tests for:
+
 - analysis result is ignored when request token is stale
 - AI move is ignored when board FEN changed while request was in flight
 - reset helper clears last analyzed FEN and queued analysis state
@@ -31,6 +33,7 @@ Expected: FAIL because helper module does not exist yet.
 **Step 3: Write minimal implementation**
 
 Create a small helper module that:
+
 - creates monotonically increasing request ids
 - checks whether a response still belongs to the latest request
 - checks whether a move result still matches the original FEN
@@ -51,6 +54,7 @@ git commit -m "test: cover engine request freshness helpers"
 ### Task 2: Apply request freshness guards in `useChessBot`
 
 **Files:**
+
 - Modify: `src/hooks/useChessBot.ts`
 - Test: `src/hooks/useChessBot.helpers.test.js`
 
@@ -66,6 +70,7 @@ Expected: FAIL for the uncovered case.
 **Step 3: Write minimal implementation**
 
 Update the hook to:
+
 - assign request ids to analyze/hint/bot-move flows
 - ignore stale async responses before mutating React state
 - prevent AI from applying a move if the board FEN changed
@@ -86,6 +91,7 @@ git commit -m "fix: harden engine request handling"
 ### Task 3: Verify and integrate the tab persistence fix commit
 
 **Files:**
+
 - Modify: `src/components/TabSystem.tsx`
 - Modify: `src/stores/useTabsStore.ts`
 - Create: `src/stores/useTabsStore.test.js`
@@ -98,6 +104,7 @@ Expected: PASS
 **Step 2: Verify project gates**
 
 Run:
+
 - `bun test`
 - `bun run lint`
 - `bunx oxfmt --check .`
