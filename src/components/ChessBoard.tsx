@@ -7,6 +7,7 @@ import {
 } from "../types/chess";
 import {
   getResponsiveBoardSize,
+  shouldIgnoreRapidTouchTap,
   shouldAllowPieceDrag,
 } from "./chessBoard.helpers";
 
@@ -59,6 +60,7 @@ export const ChessBoard = memo(function ChessBoard({
   const [isTouchDevice, setIsTouchDevice] = useState(false);
   const boardContainerRef = useRef<HTMLDivElement | null>(null);
   const lastTouchTimeRef = useRef(0);
+  const lastTouchSquareRef = useRef<Square | null>(null);
 
   // Detect touch device
   useEffect(() => {
@@ -193,11 +195,19 @@ export const ChessBoard = memo(function ChessBoard({
     (square: Square) => {
       if (isTouchDevice) {
         const now = Date.now();
-        // Prevent double-tap issues on mobile
-        if (now - lastTouchTimeRef.current < 150) {
+        if (
+          shouldIgnoreRapidTouchTap({
+            lastSquare: lastTouchSquareRef.current,
+            nextSquare: square,
+            lastTouchTime: lastTouchTimeRef.current,
+            now,
+          })
+        ) {
           return;
         }
+
         lastTouchTimeRef.current = now;
+        lastTouchSquareRef.current = square;
 
         // Add haptic feedback for mobile
         if (navigator.vibrate) {

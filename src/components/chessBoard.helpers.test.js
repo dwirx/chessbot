@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   getResponsiveBoardSize,
+  shouldIgnoreRapidTouchTap,
   shouldAllowPieceDrag,
 } from "./chessBoard.helpers";
 
@@ -63,6 +64,26 @@ describe("chessBoard helpers", () => {
         allowAnyPieceDrag: true,
         pieceType: "wQ",
         currentTurn: "w",
+      }),
+    ).toBe(false);
+  });
+
+  test("ignores only rapid duplicate taps on the same square", () => {
+    expect(
+      shouldIgnoreRapidTouchTap({
+        lastSquare: "e2",
+        nextSquare: "e2",
+        lastTouchTime: 100,
+        now: 180,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldIgnoreRapidTouchTap({
+        lastSquare: "e2",
+        nextSquare: "e4",
+        lastTouchTime: 100,
+        now: 180,
       }),
     ).toBe(false);
   });

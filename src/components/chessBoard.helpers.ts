@@ -48,3 +48,17 @@ export const shouldAllowPieceDrag = ({
   if (allowAnyPieceDrag) return true;
   return pieceType[0] === currentTurn;
 };
+
+export const shouldIgnoreRapidTouchTap = ({
+  lastSquare,
+  nextSquare,
+  lastTouchTime,
+  now,
+  thresholdMs = 150,
+}: {
+  lastSquare: string | null;
+  nextSquare: string;
+  lastTouchTime: number;
+  now: number;
+  thresholdMs?: number;
+}): boolean => lastSquare === nextSquare && now - lastTouchTime < thresholdMs;
