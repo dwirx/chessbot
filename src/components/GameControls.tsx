@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Chess } from "chess.js";
 import { MiniBoard } from "./MiniBoard";
 import Skeleton, { SkeletonTheme } from "react-loading-skeleton";
@@ -22,6 +22,7 @@ interface GameControlsProps {
   onSettingsChange: (settings: Partial<GameSettings>) => void;
   onNewGame: () => void;
   onUndo: () => void;
+  onRedo: () => void;
   onFlipBoard: () => void;
   onAnalyzePosition: () => void;
   onBotMove: () => void;
@@ -57,13 +58,16 @@ interface GameControlsProps {
   onShowAllWdlArrows: () => void;
   onPauseAiVsAi: () => void;
   onResumeAiVsAi: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
-export function GameControls({
+export const GameControls = memo(function GameControls({
   settings,
   onSettingsChange,
   onNewGame,
   onUndo,
+  onRedo,
   onFlipBoard,
   onAnalyzePosition,
   onBotMove,
@@ -99,6 +103,8 @@ export function GameControls({
   onShowAllWdlArrows,
   onPauseAiVsAi,
   onResumeAiVsAi,
+  canUndo,
+  canRedo,
 }: GameControlsProps) {
   const [fenInput, setFenInput] = useState("");
   const [showPrediction, setShowPrediction] = useState(false);
@@ -509,8 +515,19 @@ export function GameControls({
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <button onClick={onUndo} className="chess-button secondary w-full">
+            <button
+              onClick={onUndo}
+              className="chess-button secondary w-full"
+              disabled={!canUndo || isThinking}
+            >
               ↩️ Undo
+            </button>
+            <button
+              onClick={onRedo}
+              className="chess-button secondary w-full"
+              disabled={!canRedo || isThinking}
+            >
+              ↪️ Redo
             </button>
             <button
               onClick={onFlipBoard}
@@ -1021,4 +1038,4 @@ export function GameControls({
       </div>
     </SkeletonTheme>
   );
-}
+});

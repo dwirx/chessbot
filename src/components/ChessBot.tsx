@@ -7,15 +7,18 @@ import { MoveNotation } from "./MoveNotation";
 import { PgnLoadModal } from "./PgnLoadModal";
 import { EvaluationBar } from "./EvaluationBar";
 import { useChessBot } from "../hooks/useChessBot";
-import { useState, useEffect, useMemo } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
   Bot,
+  ChevronDown,
+  ChevronUp,
   Crown,
   FileText,
   Lightbulb,
   LocateFixed,
   RotateCcw,
+  RotateCw,
   ScanSearch,
   Settings,
   Smartphone,
@@ -53,6 +56,7 @@ export function ChessBot({
   const [wdlEngineFilter, setWdlEngineFilter] = useState<"all" | AIEngine>(
     "all",
   );
+  const [showTimelinePanel, setShowTimelinePanel] = useState(true);
 
   useEffect(() => {
     const checkMobile = () => {
@@ -94,6 +98,7 @@ export function ChessBot({
     handleStartAsWhite,
     handleStartAsBlack,
     handleUndo,
+    handleRedo,
     handleFlipBoard,
     handleAnalyzePosition,
     handleGetHint,
@@ -103,7 +108,13 @@ export function ChessBot({
     handleLoadPGN,
     handlePauseAiVsAi,
     handleResumeAiVsAi,
+    canUndo,
+    canRedo,
   } = useChessBot(initialGameState, onGameStateChange);
+
+  useEffect(() => {
+    setShowTimelinePanel(!isMobile);
+  }, [isMobile]);
 
   // Determine if pieces should be draggable
   const arePiecesDraggable =
@@ -169,6 +180,15 @@ export function ChessBot({
     settings.wdlPolicyArrows,
     visibleWdlArrowScores,
   ]);
+  const deferredMoveHistory = useDeferredValue(moveHistory);
+  const deferredOrderedWdlArrowScores = useDeferredValue(orderedWdlArrowScores);
+  const deferredVisibleWdlArrowScores = useDeferredValue(visibleWdlArrowScores);
+  const deferredVisibleAnalysisArrows = useDeferredValue(visibleAnalysisArrows);
+  const deferredAnalysisTimeline = useDeferredValue(analysisTimeline);
+  const deferredLiveAnalysisSeries = useDeferredValue(liveAnalysisSeries);
+  const hasTimelineData =
+    deferredAnalysisTimeline.length > 0 ||
+    deferredLiveAnalysisSeries.length > 0;
 
   useEffect(() => {
     if (!settings.wdlPolicyArrows || wdlArrowScores.length === 0) {
@@ -383,8 +403,8 @@ export function ChessBot({
                     selectedSquare={selectedSquare}
                     availableMoves={availableMoves}
                     isFlipped={settings.boardOrientation === "black"}
-                    analysisArrows={visibleAnalysisArrows}
-                    arrowScores={visibleWdlArrowScores}
+                    analysisArrows={deferredVisibleAnalysisArrows}
+                    arrowScores={deferredVisibleWdlArrowScores}
                     arePiecesDraggable={arePiecesDraggable}
                     humanColor={settings.humanColor}
                     aiColor={settings.aiColor}
@@ -394,7 +414,7 @@ export function ChessBot({
               </div>
 
               {/* Quick Actions */}
-              <div className="mt-4 flex flex-wrap gap-2 justify-center action-row-mobile">
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-center action-row-mobile">
                 <button
                   onClick={handleGetHint}
                   className={`chess-button flex-1 sm:flex-none min-h-[44px] touch-manipulation ${isThinking ? "pulse" : ""}`}
@@ -446,11 +466,23 @@ export function ChessBot({
                 <button
                   onClick={handleUndo}
                   className="chess-button secondary flex-1 sm:flex-none min-h-[44px] touch-manipulation"
+                  disabled={!canUndo || isThinking}
                 >
                   <div className="flex items-center justify-center gap-1">
                     <RotateCcw className="w-4 h-4" />
                     <span className="hidden sm:inline">Undo</span>
                     <span className="sm:hidden text-xs">Undo</span>
+                  </div>
+                </button>
+                <button
+                  onClick={handleRedo}
+                  className="chess-button secondary flex-1 sm:flex-none min-h-[44px] touch-manipulation"
+                  disabled={!canRedo || isThinking}
+                >
+                  <div className="flex items-center justify-center gap-1">
+                    <RotateCw className="w-4 h-4" />
+                    <span className="hidden sm:inline">Redo</span>
+                    <span className="sm:hidden text-xs">Redo</span>
                   </div>
                 </button>
               </div>
@@ -491,14 +523,36 @@ export function ChessBot({
                 <FenDisplay fen={chess.fen()} showLabel={!isMobile} />
               </div>
 
-              <AnalysisTimelineChart
-                timeline={analysisTimeline}
-                liveSeries={liveAnalysisSeries}
-                mode={settings.mode}
-                gameStatus={gameStatus}
-                gameOver={chess.isGameOver()}
-                pgnResult={loadedPgnResult}
-              />
+              {(hasTimelineData || !isMobile) && (
+                <div className="mt-4">
+                  {isMobile && hasTimelineData && (
+                    <button
+                      onClick={() => setShowTimelinePanel((prev) => !prev)}
+                      className="mb-3 chess-button secondary w-full min-h-[44px] touch-manipulation inline-flex items-center justify-center gap-2"
+                    >
+                      {showTimelinePanel ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                      {showTimelinePanel
+                        ? "Hide Analysis Timeline"
+                        : "Show Analysis Timeline"}
+                    </button>
+                  )}
+
+                  {(!isMobile || showTimelinePanel) && (
+                    <AnalysisTimelineChart
+                      timeline={deferredAnalysisTimeline}
+                      liveSeries={deferredLiveAnalysisSeries}
+                      mode={settings.mode}
+                      gameStatus={gameStatus}
+                      gameOver={chess.isGameOver()}
+                      pgnResult={loadedPgnResult}
+                    />
+                  )}
+                </div>
+              )}
 
               {/* Analysis Display */}
               {(analysis || hintMove) && (
@@ -561,6 +615,7 @@ export function ChessBot({
               onStartAsWhite={handleStartAsWhite}
               onStartAsBlack={handleStartAsBlack}
               onUndo={handleUndo}
+              onRedo={handleRedo}
               onFlipBoard={handleFlipBoard}
               onAnalyzePosition={() =>
                 handleAnalyzePosition({ forceArrows: true })
@@ -572,7 +627,7 @@ export function ChessBot({
               gameStatus={gameStatus}
               isThinking={isThinking}
               currentFen={chess.fen()}
-              moveHistory={moveHistory}
+              moveHistory={deferredMoveHistory}
               evaluation={analysis?.evaluation}
               mate={analysis?.mate}
               winChance={analysis?.winChance}
@@ -583,7 +638,7 @@ export function ChessBot({
               isAiVsAiPaused={isAiVsAiPaused}
               engineNotice={engineNotice}
               engineInsights={engineInsights}
-              wdlArrowScores={orderedWdlArrowScores.slice(
+              wdlArrowScores={deferredOrderedWdlArrowScores.slice(
                 0,
                 Math.max(1, wdlArrowLimit),
               )}
@@ -605,6 +660,8 @@ export function ChessBot({
               }}
               onPauseAiVsAi={handlePauseAiVsAi}
               onResumeAiVsAi={handleResumeAiVsAi}
+              canUndo={canUndo}
+              canRedo={canRedo}
             />
           </div>
         </div>

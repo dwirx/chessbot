@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type {
   AnalysisTimelinePoint,
   LiveAnalysisPoint,
@@ -74,7 +74,7 @@ const buildPath = (
   return path;
 };
 
-export function AnalysisTimelineChart({
+export const AnalysisTimelineChart = memo(function AnalysisTimelineChart({
   timeline,
   liveSeries,
   mode,
@@ -507,4 +507,4 @@ export function AnalysisTimelineChart({
       </div>
     </div>
   );
-}
+});

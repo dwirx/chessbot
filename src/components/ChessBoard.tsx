@@ -1,6 +1,6 @@
 import { Chessboard } from "react-chessboard";
 import { Chess, Square } from "chess.js";
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AnalysisArrow as AnalysisArrowType,
   WdlArrowScore,
@@ -21,7 +21,7 @@ interface ChessBoardProps {
   gameMode?: string;
 }
 
-export function ChessBoard({
+export const ChessBoard = memo(function ChessBoard({
   chess,
   onSquareClick,
   onPieceDrop,
@@ -37,8 +37,8 @@ export function ChessBoard({
 }: ChessBoardProps) {
   const [boardSize, setBoardSize] = useState(400);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
-  const [lastTouchTime, setLastTouchTime] = useState(0);
   const boardContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastTouchTimeRef = useRef(0);
 
   // Detect touch device
   useEffect(() => {
@@ -178,10 +178,10 @@ export function ChessBoard({
       if (isTouchDevice) {
         const now = Date.now();
         // Prevent double-tap issues on mobile
-        if (now - lastTouchTime < 150) {
+        if (now - lastTouchTimeRef.current < 150) {
           return;
         }
-        setLastTouchTime(now);
+        lastTouchTimeRef.current = now;
 
         // Add haptic feedback for mobile
         if (navigator.vibrate) {
@@ -191,7 +191,7 @@ export function ChessBoard({
 
       onSquareClick(square);
     },
-    [onSquareClick, isTouchDevice, lastTouchTime],
+    [onSquareClick, isTouchDevice],
   );
 
   // Enhanced piece drop handler with better mobile support
@@ -561,4 +561,4 @@ export function ChessBoard({
       )}
     </div>
   );
-}
+});

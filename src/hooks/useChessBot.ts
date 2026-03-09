@@ -1,4 +1,10 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Chess, Square } from "chess.js";
 import { useQueryClient } from "@tanstack/react-query";
 import { StockfishAPI } from "../services/stockfishApi";
@@ -26,6 +32,12 @@ import {
   isFenBoundRequestFresh,
   isLatestRequest,
 } from "./useChessBot.helpers";
+import {
+  clearRedoStack,
+  consumeRedoMove,
+  pushRedoMove,
+  shouldContinueHistoryTraversal,
+} from "./useChessBot.history";
 import type { PendingAnalyzeOptions } from "./useChessBot.helpers";
 import type { PGNGameInfo } from "../services/pgnParser";
 import type {
@@ -115,6 +127,7 @@ export const useChessBot = (
   const [moveHistory, setMoveHistory] = useState<string[]>(
     initialGameState?.moveHistory || [],
   );
+  const [redoStack, setRedoStack] = useState<string[]>([]);
   const [analysisArrows, setAnalysisArrows] = useState<AnalysisArrow[]>([]);
   const [hintMove, setHintMove] = useState<string | null>(null);
   const [isAiVsAiPaused, setIsAiVsAiPaused] = useState(false);
@@ -166,19 +179,22 @@ export const useChessBot = (
     }
   }, [chess, currentFen, currentPgn, moveHistory, settings, onGameStateChange]);
 
-  const updateGameState = useCallback(() => {
-    setGameState({
-      chess: chess,
-      fen: chess.fen(),
-      gameOver: chess.isGameOver(),
-      winner: chess.isCheckmate()
-        ? chess.turn() === "w"
-          ? "Black"
-          : "White"
-        : null,
-      lastMove: moveHistory[moveHistory.length - 1] || null,
-    });
-  }, [chess, moveHistory]);
+  const updateGameState = useCallback(
+    (nextMoveHistory = moveHistory) => {
+      setGameState({
+        chess: chess,
+        fen: chess.fen(),
+        gameOver: chess.isGameOver(),
+        winner: chess.isCheckmate()
+          ? chess.turn() === "w"
+            ? "Black"
+            : "White"
+          : null,
+        lastMove: nextMoveHistory[nextMoveHistory.length - 1] || null,
+      });
+    },
+    [chess, moveHistory],
+  );
 
   const clearSelection = useCallback(() => {
     setSelectedSquare(null);
@@ -189,10 +205,9 @@ export const useChessBot = (
     const resetState = createResetAnalysisTrackingState();
     lastAnalyzedFenRef.current = resetState.lastAnalyzedFen;
     pendingForcedAnalyzeRef.current = resetState.pendingForcedAnalyze;
-    engineUiRequestIdRef.current = 0;
-    botMoveRequestIdRef.current = 0;
     botMoveInFlightRef.current = false;
     analysisInFlightRef.current = false;
+    setIsThinking(false);
   }, []);
 
   const clearDerivedAnalysisState = useCallback(() => {
@@ -348,56 +363,58 @@ export const useChessBot = (
       const ply = moveHistory.length;
       const moveNumber = Math.ceil(ply / 2);
 
-      setAnalysisTimeline((prev) => {
-        const last = prev[prev.length - 1];
-        const mover: "w" | "b" = chess.turn() === "w" ? "b" : "w";
-        const swingForMoverCp =
-          !last || last.fen === fen
+      startTransition(() => {
+        setAnalysisTimeline((prev) => {
+          const last = prev[prev.length - 1];
+          const mover: "w" | "b" = chess.turn() === "w" ? "b" : "w";
+          const swingForMoverCp =
+            !last || last.fen === fen
+              ? 0
+              : mover === "w"
+                ? consensusCp - last.consensusCp
+                : last.consensusCp - consensusCp;
+          const quality = classifyMoveQuality(swingForMoverCp);
+          const nextPoint: AnalysisTimelinePoint = {
+            fen,
+            ply,
+            moveNumber,
+            consensusCp,
+            stockfishCp,
+            chessApiCp,
+            deltaCp,
+            confidence,
+            wdlWin: consensusWdl.win,
+            wdlDraw: consensusWdl.draw,
+            wdlLoss: consensusWdl.loss,
+            quality: last && last.fen === fen ? last.quality : quality,
+          };
+
+          if (last && last.fen === fen) {
+            return [...prev.slice(0, -1), nextPoint];
+          }
+          return [...prev.slice(-119), nextPoint];
+        });
+
+        setLiveAnalysisSeries((prev) => {
+          const lastPoint = analysisTimeline[analysisTimeline.length - 1];
+          const mover: "w" | "b" = chess.turn() === "w" ? "b" : "w";
+          const swingForMoverCp = !lastPoint
             ? 0
             : mover === "w"
-              ? consensusCp - last.consensusCp
-              : last.consensusCp - consensusCp;
-        const quality = classifyMoveQuality(swingForMoverCp);
-        const nextPoint: AnalysisTimelinePoint = {
-          fen,
-          ply,
-          moveNumber,
-          consensusCp,
-          stockfishCp,
-          chessApiCp,
-          deltaCp,
-          confidence,
-          wdlWin: consensusWdl.win,
-          wdlDraw: consensusWdl.draw,
-          wdlLoss: consensusWdl.loss,
-          quality: last && last.fen === fen ? last.quality : quality,
-        };
-
-        if (last && last.fen === fen) {
-          return [...prev.slice(0, -1), nextPoint];
-        }
-        return [...prev.slice(-119), nextPoint];
-      });
-
-      setLiveAnalysisSeries((prev) => {
-        const lastPoint = analysisTimeline[analysisTimeline.length - 1];
-        const mover: "w" | "b" = chess.turn() === "w" ? "b" : "w";
-        const swingForMoverCp = !lastPoint
-          ? 0
-          : mover === "w"
-            ? consensusCp - lastPoint.consensusCp
-            : lastPoint.consensusCp - consensusCp;
-        const quality = classifyMoveQuality(swingForMoverCp);
-        return [
-          ...prev.slice(-79),
-          {
-            timestamp: Date.now(),
-            consensus: consensusPercent,
-            stockfish: stockfishPercent,
-            chessApi: chessApiPercent,
-            quality,
-          },
-        ];
+              ? consensusCp - lastPoint.consensusCp
+              : lastPoint.consensusCp - consensusCp;
+          const quality = classifyMoveQuality(swingForMoverCp);
+          return [
+            ...prev.slice(-79),
+            {
+              timestamp: Date.now(),
+              consensus: consensusPercent,
+              stockfish: stockfishPercent,
+              chessApi: chessApiPercent,
+              quality,
+            },
+          ];
+        });
       });
     },
     [analysisTimeline, chess, classifyMoveQuality, moveHistory.length],
@@ -630,8 +647,10 @@ export const useChessBot = (
       if (pgnAnalyzeRunIdRef.current !== runId) {
         return;
       }
-      setAnalysisTimeline(timeline);
-      setLiveAnalysisSeries(live.slice(-80));
+      startTransition(() => {
+        setAnalysisTimeline(timeline);
+        setLiveAnalysisSeries(live.slice(-80));
+      });
       setEngineNotice(
         `PGN dianalisis: ${timeline.length} posisi (depth ${analysisDepth}).`,
       );
@@ -1189,7 +1208,9 @@ export const useChessBot = (
         lastAnalyzedFenRef.current = targetFen;
       } catch (error) {
         console.error("Error analyzing position:", error);
-        setEngineNotice("Semua engine gagal merespons. Coba lagi sebentar.");
+        if (isFreshAnalysisResult()) {
+          setEngineNotice("Semua engine gagal merespons. Coba lagi sebentar.");
+        }
       } finally {
         if (
           !isSilent &&
@@ -1259,7 +1280,8 @@ export const useChessBot = (
         if (move) {
           const newMoveHistory = [...moveHistory, move.san];
           setMoveHistory(newMoveHistory);
-          updateGameState();
+          setRedoStack(clearRedoStack);
+          updateGameState(newMoveHistory);
           setHintMove(null); // Clear hint after move
           setAnalysisArrows([]);
           setWdlArrowScores([]);
@@ -1453,15 +1475,27 @@ export const useChessBot = (
         if (move) {
           const newMoveHistory = [...moveHistory, move.san];
           setMoveHistory(newMoveHistory);
-          updateGameState();
+          setRedoStack(clearRedoStack);
+          updateGameState(newMoveHistory);
         }
       }
     } catch (error) {
       console.error("Error getting bot move:", error);
-      setEngineNotice("Langkah AI gagal karena engine tidak merespons.");
+      if (
+        isFenBoundRequestFresh({
+          requestId,
+          latestRequestId: botMoveRequestIdRef.current,
+          requestedFen,
+          currentFen: chess.fen(),
+        })
+      ) {
+        setEngineNotice("Langkah AI gagal karena engine tidak merespons.");
+      }
     } finally {
       botMoveInFlightRef.current = false;
-      setIsThinking(false);
+      if (isLatestRequest(requestId, botMoveRequestIdRef.current)) {
+        setIsThinking(false);
+      }
     }
   }, [
     botMoveInFlightRef,
@@ -1706,7 +1740,9 @@ export const useChessBot = (
       );
     } catch (error) {
       console.error("Error getting hint:", error);
-      setEngineNotice("Gagal mendapatkan hint dari engine.");
+      if (isFreshHintResult()) {
+        setEngineNotice("Gagal mendapatkan hint dari engine.");
+      }
     } finally {
       if (isLatestRequest(requestId, engineUiRequestIdRef.current)) {
         setIsThinking(false);
@@ -1730,9 +1766,10 @@ export const useChessBot = (
     cancelPgnAnalysis();
     chess.reset();
     setMoveHistory([]);
+    setRedoStack([]);
     clearDerivedAnalysisState();
     clearSelection();
-    updateGameState();
+    updateGameState([]);
   }, [
     cancelPgnAnalysis,
     chess,
@@ -1745,6 +1782,7 @@ export const useChessBot = (
     cancelPgnAnalysis();
     chess.reset();
     setMoveHistory([]);
+    setRedoStack([]);
     clearDerivedAnalysisState();
     clearSelection();
     setSettings((prev) => ({
@@ -1753,7 +1791,7 @@ export const useChessBot = (
       aiColor: "black",
       boardOrientation: "white", // Set board orientation to match human color
     }));
-    updateGameState();
+    updateGameState([]);
   }, [
     cancelPgnAnalysis,
     chess,
@@ -1766,6 +1804,7 @@ export const useChessBot = (
     cancelPgnAnalysis();
     chess.reset();
     setMoveHistory([]);
+    setRedoStack([]);
     clearDerivedAnalysisState();
     clearSelection();
     setSettings((prev) => ({
@@ -1774,7 +1813,7 @@ export const useChessBot = (
       aiColor: "white",
       boardOrientation: "black", // Set board orientation to match human color
     }));
-    updateGameState();
+    updateGameState([]);
   }, [
     cancelPgnAnalysis,
     chess,
@@ -1785,18 +1824,118 @@ export const useChessBot = (
 
   const handleUndo = useCallback(() => {
     cancelPgnAnalysis();
-    const move = chess.undo();
-    if (move) {
-      setMoveHistory((prev) => prev.slice(0, -1));
+    let nextMoveHistory = [...moveHistory];
+    let nextRedoStack = [...redoStack];
+    let undoneCount = 0;
+
+    while (nextMoveHistory.length > 0) {
+      const move = chess.undo();
+      if (!move) {
+        break;
+      }
+
+      nextMoveHistory = nextMoveHistory.slice(0, -1);
+      nextRedoStack = pushRedoMove(nextRedoStack, move.san);
+      undoneCount += 1;
+
+      if (
+        !shouldContinueHistoryTraversal({
+          mode: settings.mode,
+          analysisMode: settings.analysisMode,
+          humanColor: settings.humanColor,
+          currentTurn: chess.turn(),
+          remainingCount: nextMoveHistory.length,
+        })
+      ) {
+        break;
+      }
+    }
+
+    if (undoneCount > 0) {
+      setMoveHistory(nextMoveHistory);
+      setRedoStack(nextRedoStack);
       clearDerivedAnalysisState();
       clearSelection();
-      updateGameState();
+      updateGameState(nextMoveHistory);
     }
   }, [
     cancelPgnAnalysis,
     chess,
     clearDerivedAnalysisState,
     clearSelection,
+    moveHistory,
+    redoStack,
+    settings.analysisMode,
+    settings.humanColor,
+    settings.mode,
+    updateGameState,
+  ]);
+
+  const handleRedo = useCallback(() => {
+    cancelPgnAnalysis();
+    let nextMoveHistory = [...moveHistory];
+    let nextRedoStack = [...redoStack];
+    let lastMoveSan: string | null = null;
+
+    try {
+      while (nextRedoStack.length > 0) {
+        const { move: redoMove, remaining } = consumeRedoMove(nextRedoStack);
+        if (!redoMove) {
+          break;
+        }
+
+        const move = chess.move(redoMove);
+        nextRedoStack = remaining;
+        if (!move) {
+          break;
+        }
+
+        nextMoveHistory = [...nextMoveHistory, move.san];
+        lastMoveSan = move.san;
+
+        if (
+          !shouldContinueHistoryTraversal({
+            mode: settings.mode,
+            analysisMode: settings.analysisMode,
+            humanColor: settings.humanColor,
+            currentTurn: chess.turn(),
+            remainingCount: nextRedoStack.length,
+          })
+        ) {
+          break;
+        }
+      }
+
+      if (!lastMoveSan) {
+        setRedoStack(nextRedoStack);
+        return;
+      }
+
+      setMoveHistory(nextMoveHistory);
+      setRedoStack(nextRedoStack);
+      clearDerivedAnalysisState();
+      clearSelection();
+      updateGameState(nextMoveHistory);
+      gameStorage.autoSaveCurrentGame(
+        chess.fen(),
+        chess.pgn(),
+        nextMoveHistory.length,
+        lastMoveSan,
+      );
+    } catch (error) {
+      console.error("Redo move failed:", error);
+      setRedoStack(nextRedoStack);
+    }
+  }, [
+    cancelPgnAnalysis,
+    chess,
+    clearDerivedAnalysisState,
+    clearSelection,
+    moveHistory,
+    redoStack,
+    settings.analysisMode,
+    settings.humanColor,
+    settings.mode,
     updateGameState,
   ]);
 
@@ -1806,9 +1945,10 @@ export const useChessBot = (
         cancelPgnAnalysis();
         chess.load(fen);
         setMoveHistory([]);
+        setRedoStack([]);
         clearDerivedAnalysisState();
         clearSelection();
-        updateGameState();
+        updateGameState([]);
       } catch (error) {
         console.error("Invalid FEN:", error);
       }
@@ -1911,10 +2051,11 @@ export const useChessBot = (
         });
 
         setMoveHistory(moveHistory);
+        setRedoStack([]);
         clearDerivedAnalysisState();
         setLoadedPgnResult(gameInfo.result || null);
         clearSelection();
-        updateGameState();
+        updateGameState(moveHistory);
         setEngineNotice("Menganalisis PGN yang dimuat...");
         void analyzeLoadedPgnTimeline(gameInfo.moves);
 
@@ -2016,7 +2157,9 @@ export const useChessBot = (
       analysis.winChance,
     );
     lastTrendFenRef.current = currentFen;
-    setEvaluationTrend((prev) => [...prev.slice(-39), percent]);
+    startTransition(() => {
+      setEvaluationTrend((prev) => [...prev.slice(-39), percent]);
+    });
   }, [analysis, currentFen]);
 
   // Keep evaluation bar alive in every mode with silent background analysis.
@@ -2064,6 +2207,7 @@ export const useChessBot = (
     analysis,
     engineInsights,
     moveHistory,
+    redoStack,
     analysisArrows,
     wdlArrowScores,
     evaluationTrend,
@@ -2080,6 +2224,7 @@ export const useChessBot = (
     handleStartAsWhite,
     handleStartAsBlack,
     handleUndo,
+    handleRedo,
     handleFlipBoard,
     handleAnalyzePosition,
     handleGetHint,
@@ -2089,5 +2234,7 @@ export const useChessBot = (
     handleLoadPGN,
     handlePauseAiVsAi,
     handleResumeAiVsAi,
+    canUndo: moveHistory.length > 0,
+    canRedo: redoStack.length > 0,
   };
 };
